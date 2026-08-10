@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="砺知科研智能体：基于个人文献库的可引用科研对话。">
+  <title>砺知科研智能体</title>
+  <link rel="stylesheet" href="/assets/user.css">
+</head>
+<body>
+  <div class="user-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="砺知科研智能体">
+        <span class="brand-mark">砺</span>
+        <span><strong>砺知</strong><small>科研智能体</small></span>
+      </a>
+
+      <button class="new-chat" id="new-session" type="button">
+        <span>＋</span> 新对话
+      </button>
+
+      <nav class="feature-nav" aria-label="用户功能">
+        <button class="nav-item active" data-view="chat" type="button">
+          <span>◫</span><span><strong>科研对话</strong><small>问答与科研任务</small></span>
+        </button>
+        <button class="nav-item" data-view="database" type="button">
+          <span>▦</span><span><strong>文献数据库</strong><small>检索与查看元数据</small></span>
+        </button>
+        <button class="nav-item" data-view="discovery" type="button">
+          <span>⌕</span><span><strong>线上补文献</strong><small>本人账号授权下载</small></span>
+        </button>
+        <button class="nav-item" data-view="library" type="button">
+          <span>⇩</span><span><strong>本地文献</strong><small>授权并导入文件夹</small></span>
+        </button>
+      </nav>
+
+      <section class="conversation-history" aria-label="历史对话">
+        <div class="history-heading">
+          <strong>历史对话</strong>
+          <div class="history-actions">
+            <button id="select-sessions" type="button">选择</button>
+            <button id="refresh-sessions" type="button" aria-label="刷新历史对话">↻</button>
+          </div>
+        </div>
+        <div class="history-bulk" id="history-bulk" hidden>
+          <span id="selected-session-count">已选择 0 项</span>
+          <button id="delete-sessions" type="button" disabled>删除</button>
+          <button id="cancel-session-selection" type="button">取消</button>
+        </div>
+        <div class="session-list" id="session-list">
+          <p>正在读取…</p>
+        </div>
+      </section>
+
+      <div class="sidebar-context">
+        <label for="space-select">研究空间</label>
+        <select id="space-select"></select>
+        <p id="space-description">正在读取研究空间…</p>
+      </div>
+
+      <div class="sidebar-foot">
+        <span class="service-state" id="service-state"><i></i>连接后端中</span>
+        <span class="evaluation-badge" id="evaluation-badge" hidden>小范围评测</span>
+        <a href="/admin" id="admin-link">管理员后台 <span>↗</span></a>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <section class="view active" id="view-chat">
+        <div class="chat-layout">
+          <section class="conversation">
+            <header class="view-header">
+              <div><span class="eyebrow">当前会话</span><h1 id="conversation-title">和你的科研文献对话</h1></div>
+              <div class="mode-switch" role="group" aria-label="运行模式">
+                <button class="active" data-mode="question" type="button">文献问答</button>
+                <button data-mode="task" type="button">科研任务</button>
+              </div>
+            </header>
+
+            <div class="messages" id="messages" aria-live="polite">
+              <article class="message assistant welcome">
+                <span class="avatar">砺</span>
+                <div>
+                  <small>砺知科研智能体</small>
+                  <p>直接提出科研问题。科研协调、文献研究和研究分析三个角色会分工完成，Memory、逐页阅读和引用校验作为内部能力运行。</p>
+                  <div class="prompts">
+                    <button type="button">找出医生医疗团队与绩效相关的论文</button>
+                    <button type="button">比较两种研究方法的结论与局限</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <form class="composer" id="chat-form">
+              <div class="task-options" id="task-options" hidden>
+                <label for="task-type">任务类型</label>
+                <select id="task-type">
+                  <option value="evidence_brief">证据简报</option>
+                  <option value="literature_review">小型文献综述</option>
+                  <option value="method_review">方法梳理</option>
+                  <option value="research_gap">研究空白分析</option>
+                </select>
+              </div>
+              <textarea id="query" rows="3" minlength="3" maxlength="2000" required placeholder="输入你的科研问题…"></textarea>
+              <div><span>Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit">交给智能体</button></div>
+            </form>
+          </section>
+
+          <aside class="live-panel">
+            <header><div><span class="eyebrow">实时过程</span><h2>智能体正在做什么</h2></div><span class="live-dot" id="live-state">待命</span></header>
+            <div class="run-summary"><strong id="run-status">等待问题</strong><p id="run-summary">提交后，这里会显示后端的实时执行过程。</p></div>
+            <ol class="timeline agent-team" id="timeline">
+              <li data-agent="research_coordinator" data-state="pending"><i></i><div><strong>科研协调智能体</strong><small>目标 · Memory · 工作流</small></div></li>
+              <li data-agent="literature_researcher" data-state="pending"><i></i><div><strong>文献研究智能体</strong><small>定位 · 召回 · 逐页深读</small></div></li>
+              <li data-agent="research_analyst" data-state="pending"><i></i><div><strong>研究分析智能体</strong><small>综合 · 边界 · 引用安全门</small></div></li>
+            </ol>
+            <dl class="run-facts">
+              <div><dt>意图</dt><dd id="run-intent">—</dd></div>
+              <div><dt>意图切换</dt><dd id="run-transition">—</dd></div>
+              <div><dt>运行模式</dt><dd id="run-mode">—</dd></div>
+              <div><dt>验证引用</dt><dd id="run-citations">0</dd></div>
+            </dl>
+            <div class="memory-card">
+              <span class="eyebrow">当前研究记忆</span>
+              <strong id="memory-topic">尚未形成研究主题</strong>
+              <p id="memory-context">新对话会继承当前研究空间中已确认的研究上下文。</p>
+            </div>
+            <details class="memory-details" id="memory-details">
+              <summary>查看完整聊天记忆</summary>
+              <div class="memory-grid">
+                <div><span>研究目标</span><p id="memory-goal">尚未形成</p></div>
+                <div><span>当前主题</span><p id="memory-full-topic">尚未形成</p></div>
+                <div><span>研究实体</span><p id="memory-entities">暂无</p></div>
+                <div><span>约束</span><p id="memory-constraints">暂无</p></div>
+                <div><span>明确偏好</span><p id="memory-preferences">暂无</p></div>
+                <div><span>最近问题</span><ol id="memory-questions"><li>暂无</li></ol></div>
+                <div><span>关键文献</span><p id="memory-documents">0 篇</p></div>
+              </div>
+            </details>
+            <div class="slots"><span class="eyebrow">已识别词槽</span><div id="slot-list"><span>暂无</span></div></div>
+            <section class="feedback-invite" id="feedback-invite" hidden>
+              <strong>这次结果对你有帮助吗？</strong>
+              <p>用 1 分钟评价任务完成度、证据可信度和使用难度。</p>
+              <button id="open-feedback" type="button">评价这次回答</button>
+              <button class="secondary export-feedback" id="export-feedback" type="button" hidden>导出本机评测结果</button>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <section class="view utility-view" id="view-database">
+        <header class="utility-header">
+          <div><span class="eyebrow">你的知识资产</span><h1>文献数据库</h1><p>这是 SQLite 中已经解析、可被智能体召回的文献，不需要另装 SQL 服务。</p></div>
+          <div class="stat-strip">
+            <div><strong id="db-documents">—</strong><span>文献</span></div>
+            <div><strong id="db-pages">—</strong><span>页</span></div>
+            <div><strong id="db-failed">—</strong><span>失败</span></div>
+          </div>
+        </header>
+        <div class="database-grid">
+          <section class="document-browser">
+            <div class="taxonomy-panel">
+              <div class="taxonomy-heading">
+                <div><strong>主题分类</strong><small>从大类逐级缩小到少量文献</small></div>
+                <button id="taxonomy-clear" class="text-button" type="button">查看全部</button>
+              </div>
+              <div class="taxonomy-tree" id="taxonomy-tree"><p class="empty">正在读取分类…</p></div>
+            </div>
+            <div class="search-row"><input id="document-search" type="search" placeholder="按题名、作者、DOI 搜索"><button id="document-search-button" type="button">搜索</button></div>
+            <div class="document-list" id="document-list"><p class="empty">正在读取数据库…</p></div>
+          </section>
+          <aside class="document-detail" id="document-detail">
+            <span class="eyebrow">文献详情</span><h2>选择一篇文献</h2><p>这里会显示中英文分类路径、题名、作者、摘要、来源文件和解析状态。</p>
+          </aside>
+        </div>
+      </section>
+
+      <section class="view utility-view" id="view-discovery">
+        <header class="utility-header">
+          <div><span class="eyebrow">智能体工具 · 阶段 4</span><h1>线上补充文献</h1><p>智能体定位正式来源并打开独立登录浏览器；登录、验证码和下载确认始终由你掌握。</p></div>
+          <div class="browser-security"><strong>不保存密码</strong><span>只复用本机专用浏览器会话</span></div>
+        </header>
+        <div class="discovery-layout">
+          <section class="discovery-card">
+            <div class="step-label"><span>1</span><div><strong>查找目标文献</strong><small>先确认题名、DOI 和正式落地页</small></div></div>
+            <form class="discovery-search" id="discovery-search-form">
+              <input id="discovery-query" type="search" placeholder="输入完整题名、DOI 或研究主题" required minlength="3">
+              <select id="discovery-source"><option value="crossref">Crossref</option><option value="openalex">OpenAlex</option></select>
+              <button type="submit">查找候选</button>
+            </form>
+            <p class="form-message" id="discovery-message"></p>
+            <div class="candidate-list" id="candidate-list"><p class="empty">输入题名或 DOI 后，候选文献会显示在这里。</p></div>
+          </section>
+
+          <section class="discovery-card browser-workflow">
+            <div class="step-label"><span>2</span><div><strong>使用本人账号打开</strong><small>知网、学校图书馆、ScienceDirect 等登录状态会保留</small></div></div>
+            <div class="browser-boundary">
+              <label><input id="account-rights-confirmed" type="checkbox"> 我确认使用本人账号或本人学校/机构订阅，且只下载权限范围内的论文</label>
+              <p>首次使用会打开新的 Chrome 专用窗口。请在该窗口登录；不要把密码输入科研智能体页面。</p>
+            </div>
+            <div class="browser-session" id="browser-session">
+              <p class="empty">选择一篇候选文献后，点击“用本人账号打开”。</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="view utility-view" id="view-library">
+        <header class="utility-header">
+          <div><span class="eyebrow">这台电脑的数据</span><h1>配置自己的本地文献</h1><p>输入当前电脑上的文献目录。每个人使用独立数据库，不会读取或复制其他测试者的文献。</p></div>
+        </header>
+        <div class="import-grid">
+          <form class="import-card" id="import-form">
+            <div class="personal-space-setup" id="personal-space-setup" hidden>
+              <div class="step-label"><span>1</span><div><strong>建立你的研究空间</strong><small>用于隔离不同研究主题和对应 Memory</small></div></div>
+              <label for="new-space-name">研究空间名称</label>
+              <input id="new-space-name" maxlength="120" placeholder="例如：在线健康社区研究">
+              <label for="new-space-discipline">学科或方向（选填）</label>
+              <input id="new-space-discipline" maxlength="120" placeholder="例如：医疗管理、信息系统">
+              <label for="new-space-question">当前研究问题（选填）</label>
+              <textarea id="new-space-question" rows="3" maxlength="1000" placeholder="例如：医疗团队构成如何影响医生绩效？"></textarea>
+            </div>
+            <div class="step-label"><span id="library-step-number">1</span><div><strong>选择目录并申请授权</strong><small>支持 PDF、DOCX、TXT 等已配置格式</small></div></div>
+            <label for="library-path">本地文献目录</label>
+            <input id="library-path" placeholder="例如：C:\Users\你的用户名\Documents\参考文献" autocomplete="off" required>
+            <p class="field-help">这里必须填写当前电脑实际存在的文件夹。系统先预览文件数量，只有再次确认后才解析正文。</p>
+            <label class="check"><input id="library-recursive" type="checkbox" checked> 包含子目录</label>
+            <button id="preview-button" type="submit">创建空间、授权并预览</button>
+            <p class="form-message" id="import-message"></p>
+          </form>
+          <section class="import-card result-card" id="preview-result">
+            <div class="step-label"><span id="preview-step-number">2</span><div><strong>确认范围并开始导入</strong><small>先看文件数量和预计耗时</small></div></div>
+            <div class="empty-preview">完成授权后，预览结果会显示在这里。</div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="permission-dialog">
+    <form method="dialog">
+      <span class="eyebrow">本机权限确认</span><h2>允许读取这个目录吗？</h2>
+      <p id="permission-target"></p><ul id="permission-risks"></ul>
+      <div><button value="deny" class="secondary">取消</button><button value="approve">允许本次访问</button></div>
+    </form>
+  </dialog>
+  <dialog class="access-dialog" id="evaluation-access-dialog">
+    <form id="evaluation-access-form">
+      <span class="brand-mark" aria-hidden="true">砺</span>
+      <h2>进入科研智能体评测</h2>
+      <p>请输入邀请人提供的本次访问码。测试期间可以提问和查看引用，但不能读取服务端目录、下载或修改文献。</p>
+      <label for="evaluation-code">评测访问码</label>
+      <input id="evaluation-code" type="password" autocomplete="one-time-code" minlength="4" maxlength="120" required>
+      <p class="form-message" id="evaluation-access-error" role="alert"></p>
+      <button type="submit">进入评测</button>
+      <small>请勿输入姓名、手机号、病历或其他敏感个人信息。</small>
+    </form>
+  </dialog>
+  <dialog class="feedback-dialog" id="feedback-dialog">
+    <form id="feedback-form">
+      <div class="dialog-heading">
+        <div><span class="eyebrow">用户评测</span><h2>评价这次科研任务</h2></div>
+        <button class="dialog-close" id="close-feedback" type="button" aria-label="关闭反馈">×</button>
+      </div>
+      <label for="participant-name">称呼或测试编号（选填）</label>
+      <input id="participant-name" maxlength="80" placeholder="例如：同学 A">
+      <label for="feedback-task-kind">你刚才主要在做什么？</label>
+      <select id="feedback-task-kind">
+        <option value="find_literature">查找文献</option>
+        <option value="analyze_literature">分析文献</option>
+        <option value="research_task">完成科研任务</option>
+        <option value="other">其他</option>
+      </select>
+      <fieldset>
+        <legend>是否完成了你的任务？</legend>
+        <div class="success-options">
+          <label><input type="radio" name="task-success" value="yes" required><span><strong>完成</strong><small>结果可以直接继续使用</small></span></label>
+          <label><input type="radio" name="task-success" value="partial"><span><strong>部分完成</strong><small>还需要补充或修改</small></span></label>
+          <label><input type="radio" name="task-success" value="no"><span><strong>未完成</strong><small>没有解决这次问题</small></span></label>
+        </div>
+      </fieldset>
+      <div class="rating-grid">
+        <label>回答帮助程度<select id="feedback-helpfulness"><option value="5">5 很有帮助</option><option value="4">4</option><option value="3" selected>3 一般</option><option value="2">2</option><option value="1">1 没有帮助</option></select></label>
+        <label>证据可信程度<select id="feedback-trust"><option value="5">5 很可信</option><option value="4">4</option><option value="3" selected>3 一般</option><option value="2">2</option><option value="1">1 不可信</option></select></label>
+        <label>操作容易程度<select id="feedback-ease"><option value="5">5 很容易</option><option value="4">4</option><option value="3" selected>3 一般</option><option value="2">2</option><option value="1">1 很困难</option></select></label>
+      </div>
+      <label for="feedback-reuse">以后还愿意使用吗？</label>
+      <select id="feedback-reuse"><option value="true">愿意</option><option value="false">不确定或不愿意</option></select>
+      <label for="feedback-comment">最需要改进的地方（选填）</label>
+      <textarea id="feedback-comment" rows="3" maxlength="2000" placeholder="例如：没有找到目标论文，或者引用很难核对"></textarea>
+      <p class="form-message" id="feedback-error" role="alert"></p>
+      <div class="dialog-actions"><button class="secondary" id="cancel-feedback" type="button">暂不评价</button><button type="submit">提交本次评价</button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="/assets/user.js" defer></script>
+</body>
+</html>

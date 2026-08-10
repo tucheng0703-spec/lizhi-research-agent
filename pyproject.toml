@@ -1,0 +1,23 @@
+[project]
+name = "lizhi-research-agent"
+version = "0.1.0"
+description = "Local-first research workspace skeleton with explicit permission boundaries."
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.30,<1.0",
+  "pydantic>=2.8,<3.0",
+  "pypdf>=6.0,<7.0",
+  "pdfplumber>=0.11,<1.0",
+  "playwright>=1.54,<2.0",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.27,<1.0",
+  "pytest>=8.2,<9.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>砺知 · 管理员观测台</title>
+  <link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body>
+  <aside class="admin-nav">
+    <a class="admin-brand" href="/"><span>砺</span><strong>管理员观测台</strong></a>
+    <nav>
+      <button class="active" data-section="overview">效果观测</button>
+      <button data-section="feedback">用户评测</button>
+      <button data-section="runs">实时运行</button>
+      <button data-section="stages">产品阶段</button>
+      <button data-section="logs">后端记录</button>
+    </nav>
+    <a class="back" href="/">← 返回用户端</a>
+  </aside>
+  <main>
+    <header class="admin-topbar">
+      <div><span>本机管理视图</span><strong id="page-title">效果观测</strong></div>
+      <div><select id="window-days"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option></select><button id="refresh">刷新数据</button></div>
+    </header>
+
+    <div class="locked" id="locked">
+      <form id="admin-login">
+        <span class="lock-mark">⌁</span><h1>管理员验证</h1>
+        <p>用户端不暴露效果指标、运行记录和审计日志。输入本机 `.env` 中配置的管理员口令。</p>
+        <input id="admin-key" type="password" autocomplete="current-password" placeholder="RESEARCH_AGENT_ADMIN_KEY" required>
+        <button type="submit">进入观测台</button><small id="login-error"></small>
+      </form>
+    </div>
+
+    <div class="admin-content" id="admin-content" hidden>
+      <section class="admin-section active" id="section-overview">
+        <div class="summary-card"><span>综合判断</span><h1 id="overall-summary">正在读取…</h1><p id="data-basis"></p></div>
+        <div class="metric-grid" id="metric-grid"></div>
+        <div class="panel-grid">
+          <section class="panel"><header><h2>运行状态分布</h2><span>识别正常停止与工程失败</span></header><div id="status-distribution"></div></section>
+          <section class="panel"><header><h2>最新评测</h2><span>固定黄金集的版本对比</span></header><div id="evaluation"></div></section>
+        </div>
+      </section>
+
+      <section class="admin-section" id="section-runs">
+        <section class="panel wide"><header><h2>最近智能体运行</h2><span id="runs-updated">每 5 秒自动刷新</span></header><div class="table-wrap"><table><thead><tr><th>问题</th><th>状态</th><th>意图</th><th>引用</th><th>耗时</th><th>时间</th></tr></thead><tbody id="run-table"></tbody></table></div></section>
+        <section class="panel wide"><header><h2>最近科研任务</h2><span>任务计划与完成步数</span></header><div id="task-list"></div></section>
+      </section>
+
+      <section class="admin-section" id="section-feedback">
+        <div class="feedback-kpis" id="feedback-kpis"></div>
+        <section class="panel wide">
+          <header><h2>最近用户评价</h2><span>只记录测试编号、任务评价和改进意见</span></header>
+          <div class="table-wrap"><table><thead><tr><th>测试者</th><th>任务</th><th>完成</th><th>帮助</th><th>证据</th><th>易用</th><th>再次使用</th><th>意见</th><th>时间</th></tr></thead><tbody id="feedback-table"></tbody></table></div>
+        </section>
+      </section>
+
+      <section class="admin-section" id="section-stages">
+        <div class="stage-list">
+          <article><span>0</span><div><h2>需求验证</h2><p>验证本科生、研究生的真实科研任务、痛点和使用门槛。</p></div><b>产品基础</b></article>
+          <article><span>1</span><div><h2>最小工程骨架与安全边界</h2><p>本地优先、明确授权、审计记录和不越权访问。</p></div><b>已实现</b></article>
+          <article><span>2</span><div><h2>本地文献资本化</h2><p>文献解析、元数据、去重、研究空间与阅读卡。</p></div><b>已实现</b></article>
+          <article><span>3</span><div><h2>带引用 RAG 智能体</h2><p>意图识别、词槽补位、多轮召回、页码引用校验。</p></div><b>优化中</b></article>
+          <article><span>4</span><div><h2>合规线上文献发现</h2><p>开放元数据发现、登录态浏览器接管与下载授权。</p></div><b>已实现</b></article>
+          <article><span>5</span><div><h2>科研任务 Agent 与评测</h2><p>有限步骤科研任务和固定黄金问题评测。</p></div><b>已实现</b></article>
+          <article><span>6</span><div><h2>效果观测</h2><p>质量、引用有效性、安全停止、失败率与时延。</p></div><b>当前页面</b></article>
+        </div>
+      </section>
+
+      <section class="admin-section" id="section-logs">
+        <div class="panel-grid">
+          <section class="panel"><header><h2>数据库说明</h2><span>无需 SQL Server</span></header>
+            <dl class="database-info"><div><dt>类型</dt><dd>SQLite 嵌入式数据库</dd></div><div><dt>文件</dt><dd>data/research_agent.db</dd></div><div><dt>查看</dt><dd>用户端“文献数据库”或 PyCharm Database</dd></div><div><dt>写入模式</dt><dd>WAL · 30 秒 busy timeout</dd></div></dl>
+          </section>
+          <section class="panel"><header><h2>权限记录</h2><span>敏感目录操作</span></header><div id="permission-list"></div></section>
+        </div>
+        <section class="panel wide"><header><h2>审计日志</h2><span>后端关键事件</span></header><pre id="audit-log"></pre></section>
+      </section>
+    </div>
+  </main>
+  <script src="/assets/admin.js" defer></script>
+</body>
+</html>

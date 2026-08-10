@@ -1,0 +1,38 @@
+.env
+.venv/
+.tools/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local-first user data must never be committed.
+data/*
+!data/.gitkeep
+logs/*
+!logs/.gitkeep
+artifacts/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.pdf
+*.caj
+*.zip
+
+# Persistent browser profiles may contain cookies and login state.
+**/browser_automation/
+**/browser_profiles/
+**/chrome-profile*/
+**/chrome-*/
+
+# Frontend/build artifacts
+node_modules/
+dist/
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

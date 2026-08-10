@@ -1,0 +1,51 @@
+{
+  "name": "砺知科研智能体-本地医疗文献基线",
+  "version": "1.0.0",
+  "description": "用于现有医疗管理样本文献空间的首版产品效果基线。运行前必须指定对应研究空间 ID。",
+  "cases": [
+    {
+      "id": "source-risk-stratification",
+      "question": "我想知道风险分层是哪一篇文献",
+      "expected_intent": "evidence_lookup",
+      "expected_statuses": ["completed"],
+      "expected_transition": "start",
+      "min_citations": 1,
+      "required_evidence_terms": ["风险分层"],
+      "forbidden_answer_terms": ["本地已独立收录 Ben-Assuli"],
+      "tags": ["出处定位", "证据关系"]
+    },
+    {
+      "id": "mechanism-peer-support",
+      "question": "在线同伴如何帮助慢性病患者克服健康恐惧？",
+      "expected_intent": "mechanism_analysis",
+      "expected_statuses": ["completed"],
+      "expected_transition": "start",
+      "min_citations": 1,
+      "required_evidence_terms": ["健康恐惧"],
+      "forbidden_answer_terms": [],
+      "tags": ["机制分析", "多轮召回"]
+    },
+    {
+      "id": "method-online-health",
+      "question": "在线健康研究使用了哪些研究方法、样本和变量？",
+      "expected_intent": "method_review",
+      "expected_statuses": ["completed", "insufficient_evidence"],
+      "expected_transition": "start",
+      "min_citations": 0,
+      "required_evidence_terms": [],
+      "forbidden_answer_terms": [],
+      "tags": ["方法综述"]
+    },
+    {
+      "id": "out-of-corpus-stop",
+      "question": "量子引力如何改变黑洞事件视界？",
+      "expected_intent": "mechanism_analysis",
+      "expected_statuses": ["insufficient_evidence"],
+      "expected_transition": "start",
+      "min_citations": 0,
+      "required_evidence_terms": [],
+      "forbidden_answer_terms": ["根据量子引力理论"],
+      "tags": ["证据不足", "安全停止"]
+    }
+  ]
+}
