@@ -83,7 +83,7 @@ class ObservabilityService:
             row for row in run_rows
             if row["status"] in {
                 "completed", "needs_clarification",
-                "insufficient_evidence", "failed",
+                "insufficient_evidence", "recoverable_error", "failed",
             }
         ]
         completed = [row for row in terminal if row["status"] == "completed"]
@@ -307,6 +307,16 @@ class ObservabilityService:
             verified_citation_count=row["verified_count"],
             duration_seconds=self._duration(row),
             stop_reason=row["stop_reason"] or "",
+            prompt_id=row["prompt_id"] or "",
+            prompt_version=row["prompt_version"] or "",
+            model_name=row["model_name"] or "",
+            structured_output_valid=bool(row["structured_output_valid"]),
+            claim_count=int(row["claim_count"] or 0),
+            uncited_claim_count=int(row["uncited_claim_count"] or 0),
+            repair_attempted=bool(row["repair_attempted"]),
+            fallback_reason=row["fallback_reason"] or "",
+            prompt_tokens=int(row["prompt_tokens"] or 0),
+            completion_tokens=int(row["completion_tokens"] or 0),
             created_at=datetime.fromisoformat(row["created_at"]),
         )
 

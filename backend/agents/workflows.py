@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from backend.agents.intent import IntentDecision
-from backend.agents.tools import ResearchTools
+from backend.agents.tools import ResearchTools, ToolInvocationError
 from backend.schemas.agent import EvidenceItem, ResearchIntent
 
 
@@ -19,6 +20,9 @@ class RetrievalCall:
     round_name: str
     query: str
     results: list[EvidenceItem]
+    error_type: str = ""
+    attempts: int = 1
+    timed_out: bool = False
 
 
 @dataclass(slots=True)
@@ -58,6 +62,10 @@ class WorkflowRouter:
                 additions.append(query)
                 reasons.append("补充中英文同义词或领域术语")
         workflow_terms = {
+            ResearchIntent.RELATION_ANALYSIS: (
+                "cross-document synthesis relationship commonality difference"
+                " 跨文献 关联 共同点 差异"
+            ),
             ResearchIntent.MECHANISM_ANALYSIS: "mechanism pathway mediation 机制 路径",
             ResearchIntent.COMPARISON: "comparison difference 比较 差异",
             ResearchIntent.METHOD_REVIEW: "method sample variables 方法 样本 变量",
@@ -269,6 +277,11 @@ class WorkflowRouter:
                 f"{topic} mechanism pathway mediation effect",
                 f"{topic} 机制 路径 中介 影响",
             ]
+        if intent == ResearchIntent.RELATION_ANALYSIS:
+            return [
+                f"{topic} cross-document synthesis relationship",
+                f"{topic} 跨文献 关联 共同点 差异 边界",
+            ]
         if intent == ResearchIntent.COMPARISON:
             return [
                 f"{slots.get('comparison_a', '')} {topic}",
@@ -309,17 +322,45 @@ class MultiRoundRetriever:
         coverage_scores: dict[str, float] = {}
         title_scores: dict[str, float] = {}
         evidence_by_id: dict[str, EvidenceItem] = {}
-        for round_plan in rounds:
-            for query in round_plan.queries:
-                if not query.strip():
-                    continue
-                results = self.tools.search_local_literature(
+        jobs = [
+            (round_plan.round_name, query)
+            for round_plan in rounds
+            for query in round_plan.queries
+            if query.strip()
+        ]
+        # Retrieval rounds are logically independent. Start them together,
+        # then consume results in plan order so fusion and audit traces remain
+        # deterministic.
+        with ThreadPoolExecutor(
+            max_workers=min(4, max(1, len(jobs))),
+            thread_name_prefix="retrieval",
+        ) as pool:
+            futures = [
+                pool.submit(
+                    self.tools.search_local_literature,
                     query,
                     limit=max(max_evidence, 8),
                     space_id=space_id,
                 )
+                for _, query in jobs
+            ]
+            for (round_name, query), future in zip(jobs, futures):
+                try:
+                    results = future.result()
+                except ToolInvocationError as exc:
+                    calls.append(
+                        RetrievalCall(
+                            round_name,
+                            query,
+                            [],
+                            error_type=type(exc).__name__,
+                            attempts=exc.attempts,
+                            timed_out=exc.timed_out,
+                        )
+                    )
+                    continue
                 calls.append(
-                    RetrievalCall(round_plan.round_name, query, results)
+                    RetrievalCall(round_name, query, results)
                 )
                 for rank, item in enumerate(results, start=1):
                     evidence_by_id[item.chunk_id] = item

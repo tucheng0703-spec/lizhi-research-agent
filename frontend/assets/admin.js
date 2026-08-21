@@ -32,8 +32,8 @@ async function loadAdmin() {
     ? `<p class="evaluation-score">${(evaluation.metrics.overall_score * 100).toFixed(1)}%</p><p>${esc(evaluation.dataset_name)} · ${esc(evaluation.dataset_version)}</p><small>${evaluation.failed_cases.length} 个失败用例</small>`
     : '<p class="empty">暂无评测。运行固定黄金集后才能判断检索版本是否变好。</p>';
   $("#run-table").innerHTML = overview.recent_runs.length
-    ? overview.recent_runs.map((run) => `<tr><td>${esc(run.question)}</td><td><span class="tag">${esc(run.status)}</span></td><td>${esc(run.intent)}</td><td>${run.verified_citation_count}/${run.citation_count}</td><td>${run.duration_seconds ?? "—"}s</td><td>${new Date(run.created_at).toLocaleString("zh-CN")}</td></tr>`).join("")
-    : '<tr><td colspan="6">暂无运行</td></tr>';
+    ? overview.recent_runs.map((run) => `<tr><td>${esc(run.question)}</td><td><span class="tag">${esc(run.status)}</span></td><td>${esc(run.intent)}</td><td>${esc(run.prompt_id || "确定性链路")}${run.prompt_version ? ` v${esc(run.prompt_version)}` : ""}</td><td>${run.structured_output_valid ? `${run.claim_count} 主张` : esc(run.fallback_reason || "未结构化")}</td><td>${run.verified_citation_count}/${run.citation_count}</td><td>${run.duration_seconds ?? "—"}s</td><td>${new Date(run.created_at).toLocaleString("zh-CN")}</td><td><button class="run-detail-button" data-run-id="${esc(run.id)}" type="button">下钻</button></td></tr>`).join("")
+    : '<tr><td colspan="9">暂无运行</td></tr>';
   $("#task-list").innerHTML = overview.recent_tasks.length
     ? overview.recent_tasks.map((task) => `<div class="task-item"><div><strong>${esc(task.goal)}</strong><small>${esc(task.task_type)} · ${esc(task.status)}</small></div><span class="tag">${task.completed_steps}/${task.step_count}</span></div>`).join("")
     : '<p class="empty">暂无科研任务。</p>';
@@ -68,6 +68,28 @@ async function loadAdmin() {
       </tr>`).join("")
     : '<tr><td colspan="9">暂无用户评价。启动小范围评测后，反馈会显示在这里。</td></tr>';
 }
+
+async function showRunDetail(runId) {
+  const run = await adminApi(`/api/observability/runs/${encodeURIComponent(runId)}`);
+  const trace = run.trace || {};
+  const prompt = trace.prompt || {};
+  const budget = trace.budget || {};
+  $("#run-detail").hidden = false;
+  $("#run-detail").innerHTML = `<header><div><h3>运行 ${esc(run.id)}</h3><p>${esc(run.question)}</p></div><button id="close-run-detail" type="button">关闭</button></header>
+    <div class="trace-grid">
+      <div><span>Prompt</span><strong>${esc(prompt.prompt_id || "—")} · ${esc(prompt.prompt_version || "—")}</strong><small>${esc(prompt.intent_prompt_id || "—")}</small></div>
+      <div><span>模型与 Token</span><strong>${esc(prompt.model_name || "确定性链路")}</strong><small>${prompt.prompt_tokens || 0} 输入 · ${prompt.completion_tokens || 0} 输出</small></div>
+      <div><span>结构校验</span><strong>${prompt.structured_output_valid ? "通过" : "未通过/未调用"}</strong><small>${prompt.claim_count || 0} 主张 · ${prompt.uncited_claim_count || 0} 无引用</small></div>
+      <div><span>预算与停止</span><strong>${budget.model_calls_used || 0}/${budget.max_model_calls || 0} 模型调用</strong><small>${esc(budget.stop_reason || run.stop_reason || "—")}</small></div>
+    </div>
+    <ol class="trace-steps">${run.steps.map((step) => `<li><span>${step.sequence}</span><div><strong>${esc(step.step_type)} · ${esc(step.status)}</strong><small>${esc(step.tool_name || "内部步骤")}${step.tool_version ? ` · v${esc(step.tool_version)}` : ""}</small></div></li>`).join("")}</ol>`;
+  $("#close-run-detail").addEventListener("click", () => { $("#run-detail").hidden = true; });
+}
+
+$("#run-table").addEventListener("click", (event) => {
+  const button = event.target.closest(".run-detail-button");
+  if (button) showRunDetail(button.dataset.runId).catch((error) => { $("#login-error").textContent = error.message; });
+});
 
 async function unlock() {
   try {

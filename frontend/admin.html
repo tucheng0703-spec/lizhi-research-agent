@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="research-agent-frontend-version" content="2.2.0">
+  <link rel="icon" href="data:,">
   <title>砺知 · 管理员观测台</title>
-  <link rel="stylesheet" href="/assets/admin.css">
+  <link rel="stylesheet" href="/assets/admin.css?v=2.2.0">
 </head>
 <body>
   <aside class="admin-nav">
@@ -44,7 +46,7 @@
       </section>
 
       <section class="admin-section" id="section-runs">
-        <section class="panel wide"><header><h2>最近智能体运行</h2><span id="runs-updated">每 5 秒自动刷新</span></header><div class="table-wrap"><table><thead><tr><th>问题</th><th>状态</th><th>意图</th><th>引用</th><th>耗时</th><th>时间</th></tr></thead><tbody id="run-table"></tbody></table></div></section>
+        <section class="panel wide"><header><h2>最近智能体运行</h2><span id="runs-updated">每 5 秒自动刷新</span></header><div class="table-wrap"><table><thead><tr><th>问题</th><th>状态</th><th>意图</th><th>Prompt</th><th>结构</th><th>引用</th><th>耗时</th><th>时间</th><th></th></tr></thead><tbody id="run-table"></tbody></table></div><div class="run-detail" id="run-detail" hidden></div></section>
         <section class="panel wide"><header><h2>最近科研任务</h2><span>任务计划与完成步数</span></header><div id="task-list"></div></section>
       </section>
 
@@ -79,6 +81,6 @@
       </section>
     </div>
   </main>
-  <script src="/assets/admin.js" defer></script>
+  <script src="/assets/admin.js?v=2.2.0" defer></script>
 </body>
 </html>

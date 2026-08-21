@@ -5,12 +5,16 @@ import html
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from threading import BoundedSemaphore
+from typing import Any, Iterator
 from uuid import uuid4
 
 from backend.schemas.agent import (
+    AgentRunTrace,
+    AnswerPresentation,
     AgentCitation,
     AgentIndexStats,
     AgentMode,
@@ -21,11 +25,14 @@ from backend.schemas.agent import (
     AgentSessionArchiveResult,
     AgentSessionSummary,
     AgentStep,
+    AgentEvent,
     DocumentCandidate,
     EvidenceItem,
     IntentTransition,
     ResearchMemory,
     ResearchIntent,
+    PendingTask,
+    PendingTaskStatus,
 )
 from backend.agents.intent import SessionContext
 
@@ -34,20 +41,59 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class RepositoryBusyError(RuntimeError):
+    """The bounded SQLite pool could not provide a connection in time."""
+
+
 class AgentRepository:
-    def __init__(self, database_path: Path) -> None:
+    def __init__(
+        self,
+        database_path: Path,
+        *,
+        max_connections: int = 3,
+        acquire_timeout_seconds: float = 5.0,
+        busy_timeout_ms: int = 5000,
+    ) -> None:
         self.database_path = database_path
+        self.max_connections = max(1, max_connections)
+        self.acquire_timeout_seconds = max(0.1, acquire_timeout_seconds)
+        self.busy_timeout_ms = max(100, busy_timeout_ms)
+        self._connection_slots = BoundedSemaphore(self.max_connections)
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database_path, timeout=30)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
-        return connection
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        acquired = self._connection_slots.acquire(
+            timeout=self.acquire_timeout_seconds
+        )
+        if not acquired:
+            raise RepositoryBusyError(
+                "SQLite 连接并发已达上限，请稍后重试"
+            )
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                self.database_path,
+                timeout=self.busy_timeout_ms / 1000,
+                check_same_thread=False,
+            )
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+            yield connection
+            connection.commit()
+        except Exception:
+            if connection is not None:
+                connection.rollback()
+            raise
+        finally:
+            if connection is not None:
+                connection.close()
+            self._connection_slots.release()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS rag_chunks (
@@ -140,6 +186,39 @@ class AgentRepository:
                         ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS agent_pending_tasks (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    source_run_id TEXT NOT NULL,
+                    original_question TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    slots_json TEXT NOT NULL DEFAULT '{}',
+                    missing_slots_json TEXT NOT NULL DEFAULT '[]',
+                    space_id TEXT,
+                    max_evidence INTEGER NOT NULL DEFAULT 8,
+                    status TEXT NOT NULL DEFAULT 'awaiting_input',
+                    resumed_by_run_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES agent_sessions(id)
+                        ON DELETE CASCADE,
+                    FOREIGN KEY (source_run_id) REFERENCES agent_runs(id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS agent_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    sequence INTEGER,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (run_id) REFERENCES agent_runs(id)
+                        ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS agent_citations (
                     id TEXT PRIMARY KEY,
                     run_id TEXT NOT NULL,
@@ -165,6 +244,11 @@ class AgentRepository:
                     ON agent_steps(run_id, sequence);
                 CREATE INDEX IF NOT EXISTS idx_agent_runs_created
                     ON agent_runs(created_at DESC);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_task_active
+                    ON agent_pending_tasks(session_id)
+                    WHERE status = 'awaiting_input';
+                CREATE INDEX IF NOT EXISTS idx_agent_events_run
+                    ON agent_events(run_id, id);
                 """
             )
             self._ensure_column(connection, "agent_runs", "session_id", "TEXT")
@@ -180,6 +264,9 @@ class AgentRepository:
                 "agent_sessions",
                 "archived",
                 "INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                connection, "agent_steps", "tool_version", "TEXT"
             )
             self._ensure_column(
                 connection,
@@ -232,6 +319,29 @@ class AgentRepository:
                 "missing_slots_json",
                 "TEXT NOT NULL DEFAULT '[]'",
             )
+            trace_columns = {
+                "presentation_json": "TEXT NOT NULL DEFAULT '{}'",
+                "trace_json": "TEXT NOT NULL DEFAULT '{}'",
+                "prompt_id": "TEXT NOT NULL DEFAULT ''",
+                "prompt_version": "TEXT NOT NULL DEFAULT ''",
+                "intent_prompt_id": "TEXT NOT NULL DEFAULT ''",
+                "prompt_hash": "TEXT NOT NULL DEFAULT ''",
+                "model_name": "TEXT NOT NULL DEFAULT ''",
+                "model_temperature": "REAL NOT NULL DEFAULT 0.2",
+                "prompt_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "completion_tokens": "INTEGER NOT NULL DEFAULT 0",
+                "structured_output_valid": "INTEGER NOT NULL DEFAULT 0",
+                "claim_count": "INTEGER NOT NULL DEFAULT 0",
+                "uncited_claim_count": "INTEGER NOT NULL DEFAULT 0",
+                "repair_attempted": "INTEGER NOT NULL DEFAULT 0",
+                "fallback_reason": "TEXT NOT NULL DEFAULT ''",
+                "orchestrator_version": "TEXT NOT NULL DEFAULT '2.0.0'",
+                "budget_json": "TEXT NOT NULL DEFAULT '{}'",
+            }
+            for column, definition in trace_columns.items():
+                self._ensure_column(
+                    connection, "agent_runs", column, definition
+                )
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_agent_runs_session
@@ -323,6 +433,7 @@ class AgentRepository:
             AgentRunStatus.COMPLETED.value,
             AgentRunStatus.NEEDS_CLARIFICATION.value,
             AgentRunStatus.INSUFFICIENT_EVIDENCE.value,
+            AgentRunStatus.RECOVERABLE_ERROR.value,
             AgentRunStatus.FAILED.value,
         )
         placeholders = ", ".join("?" for _ in terminal_statuses)
@@ -343,7 +454,7 @@ class AgentRepository:
                   AND status NOT IN ({placeholders})
                 """,
                 (
-                    AgentRunStatus.FAILED.value,
+                    AgentRunStatus.RECOVERABLE_ERROR.value,
                     now,
                     now,
                     *terminal_statuses,
@@ -1148,19 +1259,21 @@ class AgentRepository:
             AgentRunStatus.COMPLETED.value,
             AgentRunStatus.NEEDS_CLARIFICATION.value,
             AgentRunStatus.INSUFFICIENT_EVIDENCE.value,
+            AgentRunStatus.RECOVERABLE_ERROR.value,
             AgentRunStatus.FAILED.value,
         )
         skipped_active: list[str] = []
         archived = 0
+        terminal_placeholders = ", ".join("?" for _ in terminal)
         with self._connect() as connection:
             for session_id in unique_ids:
                 active = connection.execute(
-                    """
+                    f"""
                     SELECT 1
                     FROM agent_runs
                     WHERE session_id = ?
                       AND completed_at IS NULL
-                      AND status NOT IN (?, ?, ?, ?)
+                      AND status NOT IN ({terminal_placeholders})
                     LIMIT 1
                     """,
                     (session_id, *terminal),
@@ -1244,6 +1357,14 @@ class AgentRepository:
                     now,
                 ),
             )
+            self._append_event(
+                connection,
+                run_id=run_id,
+                session_id=session_id,
+                event_type="run_created",
+                status=AgentRunStatus.RECEIVED.value,
+                payload={"question": question, "mode": mode.value},
+            )
         return run_id
 
     def update_run(
@@ -1263,6 +1384,8 @@ class AgentRepository:
         switch_reason: str | None = None,
         slots: dict[str, str] | None = None,
         missing_slots: list[str] | None = None,
+        presentation: AnswerPresentation | None = None,
+        trace: AgentRunTrace | None = None,
     ) -> None:
         fields = ["status = ?", "updated_at = ?"]
         values: list[Any] = [status.value, utc_now().isoformat()]
@@ -1299,6 +1422,51 @@ class AgentRepository:
         if missing_slots is not None:
             fields.append("missing_slots_json = ?")
             values.append(json.dumps(missing_slots, ensure_ascii=False))
+        if presentation is not None:
+            fields.append("presentation_json = ?")
+            values.append(presentation.model_dump_json())
+        if trace is not None:
+            prompt = trace.prompt
+            fields.extend(
+                [
+                    "trace_json = ?",
+                    "prompt_id = ?",
+                    "prompt_version = ?",
+                    "intent_prompt_id = ?",
+                    "prompt_hash = ?",
+                    "model_name = ?",
+                    "model_temperature = ?",
+                    "prompt_tokens = ?",
+                    "completion_tokens = ?",
+                    "structured_output_valid = ?",
+                    "claim_count = ?",
+                    "uncited_claim_count = ?",
+                    "repair_attempted = ?",
+                    "fallback_reason = ?",
+                    "orchestrator_version = ?",
+                    "budget_json = ?",
+                ]
+            )
+            values.extend(
+                [
+                    trace.model_dump_json(),
+                    prompt.prompt_id,
+                    prompt.prompt_version,
+                    prompt.intent_prompt_id,
+                    prompt.prompt_hash,
+                    prompt.model_name,
+                    prompt.model_temperature,
+                    prompt.prompt_tokens,
+                    prompt.completion_tokens,
+                    int(prompt.structured_output_valid),
+                    prompt.claim_count,
+                    prompt.uncited_claim_count,
+                    int(prompt.repair_attempted),
+                    prompt.fallback_reason,
+                    trace.orchestrator_version,
+                    trace.budget.model_dump_json(),
+                ]
+            )
         if completed:
             fields.append("completed_at = ?")
             values.append(utc_now().isoformat())
@@ -1308,6 +1476,21 @@ class AgentRepository:
                 f"UPDATE agent_runs SET {', '.join(fields)} WHERE id = ?",
                 values,
             )
+            session_row = connection.execute(
+                "SELECT session_id FROM agent_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if session_row:
+                self._append_event(
+                    connection,
+                    run_id=run_id,
+                    session_id=session_row["session_id"] or run_id,
+                    event_type="run_status",
+                    status=status.value,
+                    payload={
+                        "stop_reason": stop_reason or "",
+                        "completed": completed,
+                    },
+                )
 
     def add_step(
         self,
@@ -1318,14 +1501,15 @@ class AgentRepository:
         input_data: dict[str, object],
         output_data: dict[str, object],
         tool_name: str | None = None,
+        tool_version: str | None = None,
     ) -> None:
         with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO agent_steps
-                (id, run_id, sequence, step_type, tool_name, status,
-                 input_json, output_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, run_id, sequence, step_type, tool_name, tool_version,
+                 status, input_json, output_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(uuid4()),
@@ -1333,12 +1517,304 @@ class AgentRepository:
                     sequence,
                     step_type,
                     tool_name,
+                    tool_version or ("1.0.0" if tool_name else None),
                     status,
                     json.dumps(input_data, ensure_ascii=False),
                     json.dumps(output_data, ensure_ascii=False),
                     utc_now().isoformat(),
                 ),
             )
+            session_row = connection.execute(
+                "SELECT session_id FROM agent_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if session_row:
+                self._append_event(
+                    connection,
+                    run_id=run_id,
+                    session_id=session_row["session_id"] or run_id,
+                    event_type="step",
+                    status=status,
+                    sequence=sequence,
+                    payload={
+                        "step_type": step_type,
+                        "tool_name": tool_name or "",
+                        "tool_version": tool_version or "",
+                        "input": input_data,
+                        "output": output_data,
+                    },
+                )
+
+    @staticmethod
+    def _append_event(
+        connection: sqlite3.Connection,
+        *,
+        run_id: str,
+        session_id: str,
+        event_type: str,
+        status: str,
+        payload: dict[str, object] | None = None,
+        sequence: int | None = None,
+    ) -> int:
+        cursor = connection.execute(
+            """
+            INSERT INTO agent_events
+            (run_id, session_id, event_type, status, sequence,
+             payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                session_id,
+                event_type,
+                status,
+                sequence,
+                json.dumps(payload or {}, ensure_ascii=False),
+                utc_now().isoformat(),
+            ),
+        )
+        return int(cursor.lastrowid)
+
+    def add_event(
+        self,
+        run_id: str,
+        event_type: str,
+        status: str,
+        payload: dict[str, object] | None = None,
+        *,
+        sequence: int | None = None,
+    ) -> int:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT session_id FROM agent_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"agent run not found: {run_id}")
+            return self._append_event(
+                connection,
+                run_id=run_id,
+                session_id=row["session_id"] or run_id,
+                event_type=event_type,
+                status=status,
+                payload=payload,
+                sequence=sequence,
+            )
+
+    def list_events(
+        self,
+        run_id: str,
+        *,
+        after_id: int = 0,
+        limit: int = 200,
+    ) -> list[AgentEvent]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM agent_events
+                WHERE run_id = ? AND id > ?
+                ORDER BY id
+                LIMIT ?
+                """,
+                (run_id, max(0, after_id), max(1, min(limit, 500))),
+            ).fetchall()
+        return [
+            AgentEvent(
+                id=row["id"],
+                run_id=row["run_id"],
+                session_id=row["session_id"],
+                event_type=row["event_type"],
+                status=row["status"],
+                sequence=row["sequence"],
+                payload=json.loads(row["payload_json"] or "{}"),
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def create_pending_task(
+        self,
+        *,
+        session_id: str,
+        source_run_id: str,
+        original_question: str,
+        intent: ResearchIntent,
+        slots: dict[str, str],
+        missing_slots: list[str],
+        space_id: str | None,
+        max_evidence: int,
+    ) -> PendingTask:
+        task_id = str(uuid4())
+        now = utc_now().isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE agent_pending_tasks
+                SET status = ?, updated_at = ?
+                WHERE session_id = ? AND status = ?
+                """,
+                (
+                    PendingTaskStatus.CANCELLED.value,
+                    now,
+                    session_id,
+                    PendingTaskStatus.AWAITING_INPUT.value,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO agent_pending_tasks
+                (id, session_id, source_run_id, original_question, intent,
+                 slots_json, missing_slots_json, space_id, max_evidence,
+                 status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    session_id,
+                    source_run_id,
+                    original_question,
+                    intent.value,
+                    json.dumps(slots, ensure_ascii=False),
+                    json.dumps(missing_slots, ensure_ascii=False),
+                    space_id,
+                    max_evidence,
+                    PendingTaskStatus.AWAITING_INPUT.value,
+                    now,
+                    now,
+                ),
+            )
+            self._append_event(
+                connection,
+                run_id=source_run_id,
+                session_id=session_id,
+                event_type="pending_task",
+                status=PendingTaskStatus.AWAITING_INPUT.value,
+                payload={
+                    "pending_task_id": task_id,
+                    "intent": intent.value,
+                    "missing_slots": missing_slots,
+                },
+            )
+        task = self.get_active_pending_task(session_id)
+        if task is None:
+            raise RuntimeError("PendingTask 创建后无法读取")
+        return task
+
+    def get_active_pending_task(self, session_id: str) -> PendingTask | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM agent_pending_tasks
+                WHERE session_id = ? AND status = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (session_id, PendingTaskStatus.AWAITING_INPUT.value),
+            ).fetchone()
+        return self._pending_task(row) if row else None
+
+    def resume_pending_task(self, task_id: str, run_id: str) -> None:
+        now = utc_now().isoformat()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_pending_tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"pending task not found: {task_id}")
+            connection.execute(
+                """
+                UPDATE agent_pending_tasks
+                SET status = ?, resumed_by_run_id = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (PendingTaskStatus.RESUMED.value, run_id, now, task_id),
+            )
+            self._append_event(
+                connection,
+                run_id=run_id,
+                session_id=row["session_id"],
+                event_type="pending_task",
+                status=PendingTaskStatus.RESUMED.value,
+                payload={
+                    "pending_task_id": task_id,
+                    "source_run_id": row["source_run_id"],
+                    "missing_slots": json.loads(
+                        row["missing_slots_json"] or "[]"
+                    ),
+                },
+            )
+
+    def cancel_active_pending_task(
+        self, session_id: str, run_id: str
+    ) -> None:
+        now = utc_now().isoformat()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM agent_pending_tasks
+                WHERE session_id = ? AND status = ?
+                """,
+                (session_id, PendingTaskStatus.AWAITING_INPUT.value),
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    """
+                    UPDATE agent_pending_tasks
+                    SET status = ?, updated_at = ? WHERE id = ?
+                    """,
+                    (PendingTaskStatus.CANCELLED.value, now, row["id"]),
+                )
+                self._append_event(
+                    connection,
+                    run_id=run_id,
+                    session_id=session_id,
+                    event_type="pending_task",
+                    status=PendingTaskStatus.CANCELLED.value,
+                    payload={"pending_task_id": row["id"]},
+                )
+
+    def complete_resumed_pending_task(self, run_id: str) -> None:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM agent_pending_tasks
+                WHERE resumed_by_run_id = ? AND status = ?
+                """,
+                (run_id, PendingTaskStatus.RESUMED.value),
+            ).fetchall()
+            now = utc_now().isoformat()
+            for row in rows:
+                connection.execute(
+                    """
+                    UPDATE agent_pending_tasks
+                    SET status = ?, updated_at = ? WHERE id = ?
+                    """,
+                    (PendingTaskStatus.COMPLETED.value, now, row["id"]),
+                )
+                self._append_event(
+                    connection,
+                    run_id=run_id,
+                    session_id=row["session_id"],
+                    event_type="pending_task",
+                    status=PendingTaskStatus.COMPLETED.value,
+                    payload={"pending_task_id": row["id"]},
+                )
+
+    @staticmethod
+    def _pending_task(row: sqlite3.Row) -> PendingTask:
+        return PendingTask(
+            id=row["id"],
+            session_id=row["session_id"],
+            source_run_id=row["source_run_id"],
+            original_question=row["original_question"],
+            intent=ResearchIntent(row["intent"]),
+            slots=json.loads(row["slots_json"] or "{}"),
+            missing_slots=json.loads(row["missing_slots_json"] or "[]"),
+            space_id=row["space_id"],
+            max_evidence=int(row["max_evidence"] or 8),
+            status=PendingTaskStatus(row["status"]),
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            resumed_by_run_id=row["resumed_by_run_id"],
+        )
 
     def save_citations(
         self, run_id: str, citations: list[AgentCitation]
@@ -1440,11 +1916,18 @@ class AgentRepository:
                 )
                 for row in citation_rows
             ],
+            presentation=AnswerPresentation(
+                **json.loads(run["presentation_json"] or "{}")
+            ),
+            trace=AgentRunTrace(
+                **json.loads(run["trace_json"] or "{}")
+            ),
             steps=[
                 AgentStep(
                     sequence=row["sequence"],
                     step_type=row["step_type"],
                     tool_name=row["tool_name"],
+                    tool_version=row["tool_version"],
                     status=row["status"],
                     input=json.loads(row["input_json"]),
                     output=json.loads(row["output_json"]),
@@ -1459,6 +1942,13 @@ class AgentRepository:
                 else None
             ),
         )
+
+    def get_run_space_id(self, run_id: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT space_id FROM agent_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return row["space_id"] if row else None
 
     def list_runs(
         self,

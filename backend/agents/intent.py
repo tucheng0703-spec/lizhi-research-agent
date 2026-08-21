@@ -34,6 +34,22 @@ class TransitionDecision:
 
 class IntentRecognizer:
     _intent_patterns = {
+        ResearchIntent.RELATION_ANALYSIS: (
+            "这几篇论文",
+            "这几篇文献",
+            "这些论文",
+            "这些文献",
+            "论文之间的关联",
+            "文献之间的关联",
+            "论文之间的关系",
+            "文献之间的关系",
+            "跨文献",
+            "共同结论",
+            "整合分析",
+            "综合这些论文",
+            "relationship between these papers",
+            "cross-paper synthesis",
+        ),
         ResearchIntent.COMPARISON: (
             "比较",
             "对比",
@@ -159,6 +175,63 @@ class IntentRecognizer:
             secondary_intent=secondary,
             slots=slots,
             missing_slots=missing,
+        )
+
+    def resume_pending(
+        self,
+        answer: str,
+        *,
+        intent: ResearchIntent,
+        slots: dict[str, str],
+        missing_slots: list[str],
+    ) -> IntentDecision:
+        """Fill the exact slots requested by a persisted PendingTask."""
+        merged = dict(slots)
+        value = answer.strip(" \t\r\n？?。；;")
+        missing = list(missing_slots)
+        if {"comparison_a", "comparison_b"}.issubset(set(missing)):
+            pair = re.split(
+                r"\s*(?:与|和|跟|对比|比较|vs\.?|versus|、|,|，)\s*",
+                value,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )
+            if len(pair) == 2 and all(item.strip() for item in pair):
+                merged["comparison_a"] = pair[0].strip("《》“”\"")
+                merged["comparison_b"] = pair[1].strip("《》“”\"")
+        elif len(missing) == 1 and value:
+            merged[missing[0]] = value.strip("《》“”\"")
+        else:
+            for slot in list(missing):
+                match = re.search(
+                    rf"{re.escape(slot)}\s*[:：=]\s*([^；;，,]+)",
+                    value,
+                    re.IGNORECASE,
+                )
+                if match:
+                    merged[slot] = match.group(1).strip()
+        remaining = [slot for slot in missing if not merged.get(slot)]
+        return IntentDecision(
+            intent=intent,
+            confidence=0.98 if not remaining else 0.82,
+            triggers=["pending_task_resume"],
+            secondary_intent=None,
+            slots=merged,
+            missing_slots=remaining,
+        )
+
+    @staticmethod
+    def is_explicit_switch(question: str) -> bool:
+        return any(
+            phrase in question
+            for phrase in (
+                "换一个问题",
+                "换个问题",
+                "取消",
+                "不用了",
+                "重新开始",
+                "新问题",
+            )
         )
 
     def detect_transition(

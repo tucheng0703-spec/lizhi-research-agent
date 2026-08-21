@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import json
+
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from backend.schemas.agent import (
     AgentIndexStats,
     AgentRun,
     AgentRunCreate,
+    AgentRunStatus,
     AgentSessionDetail,
     AgentSessionArchiveRequest,
     AgentSessionArchiveResult,
@@ -121,6 +126,166 @@ def get_agent_run(run_id: str, request: Request) -> AgentRun:
     if run is None:
         raise HTTPException(status_code=404, detail="智能体运行不存在")
     return run
+
+
+@router.get("/agent/runs/{run_id}/progress")
+def get_agent_run_progress(run_id: str, request: Request) -> dict[str, object]:
+    participant_id = _participant(request)
+    if (
+        participant_id
+        and not request.app.state.agent_repository.run_belongs_to_participant(
+            run_id,
+            participant_id,
+        )
+    ):
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    run = request.app.state.agent_repository.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    pending_task = request.app.state.agent_repository.get_active_pending_task(
+        run.session_id
+    )
+    return {
+        "id": run.id,
+        "session_id": run.session_id,
+        "status": run.status,
+        "mode": run.mode,
+        "intent": run.intent,
+        "intent_confidence": run.intent_confidence,
+        "intent_transition": run.intent_transition,
+        "slots": run.slots,
+        "stop_reason": run.stop_reason,
+        "plan": run.plan,
+        "verified_citation_count": sum(
+            1 for citation in run.citations if citation.verified
+        ),
+        "steps": run.steps,
+        "created_at": run.created_at,
+        "completed_at": run.completed_at,
+        "pending_task": (
+            pending_task.model_dump(mode="json") if pending_task else None
+        ),
+    }
+
+
+@router.post(
+    "/agent/runs/{run_id}/retry",
+    response_model=AgentRun,
+    status_code=202,
+)
+def retry_agent_run(run_id: str, request: Request) -> AgentRun:
+    participant_id = _participant(request)
+    repository = request.app.state.agent_repository
+    if (
+        participant_id
+        and not repository.run_belongs_to_participant(run_id, participant_id)
+    ):
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    prior = repository.get_run(run_id)
+    if prior is None:
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    if prior.status != AgentRunStatus.RECOVERABLE_ERROR:
+        raise HTTPException(status_code=409, detail="只有可恢复运行可以重试")
+    memory_step = next(
+        (
+            step
+            for step in reversed(prior.steps)
+            if step.step_type == "memory_resolution"
+        ),
+        None,
+    )
+    question = (
+        str(memory_step.output.get("resolved_question") or prior.question)
+        if memory_step
+        else prior.question
+    )
+    retried = request.app.state.research_agent.start(
+        question,
+        session_id=prior.session_id,
+        space_id=repository.get_run_space_id(run_id),
+        max_evidence=int(prior.plan.budget.get("max_evidence_pages", 8)),
+        participant_id=participant_id,
+    )
+    repository.add_event(
+        run_id,
+        "retry_requested",
+        "completed",
+        {"retried_run_id": retried.id},
+    )
+    return retried
+
+
+@router.get("/agent/runs/{run_id}/events")
+def stream_agent_run_events(
+    run_id: str,
+    request: Request,
+    after: int = Query(default=0, ge=0),
+) -> StreamingResponse:
+    participant_id = _participant(request)
+    repository = request.app.state.agent_repository
+    if (
+        participant_id
+        and not repository.run_belongs_to_participant(run_id, participant_id)
+    ):
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    if repository.get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail="智能体运行不存在")
+    header_id = request.headers.get("last-event-id", "").strip()
+    cursor = max(after, int(header_id) if header_id.isdigit() else 0)
+    terminal = {
+        AgentRunStatus.COMPLETED,
+        AgentRunStatus.NEEDS_CLARIFICATION,
+        AgentRunStatus.INSUFFICIENT_EVIDENCE,
+        AgentRunStatus.RECOVERABLE_ERROR,
+        AgentRunStatus.FAILED,
+    }
+
+    async def events():
+        nonlocal cursor
+        idle_ticks = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            batch = repository.list_events(run_id, after_id=cursor)
+            for item in batch:
+                cursor = item.id
+                payload = json.dumps(
+                    item.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                yield (
+                    f"id: {item.id}\n"
+                    f"event: {item.event_type}\n"
+                    f"data: {payload}\n\n"
+                )
+            if batch:
+                idle_ticks = 0
+            else:
+                idle_ticks += 1
+            run = repository.get_run(run_id)
+            if run is None or (
+                run.status in terminal and not batch and idle_ticks >= 2
+            ):
+                yield (
+                    "event: stream_end\n"
+                    f"data: {json.dumps({'run_id': run_id, 'status': run.status.value if run else 'missing'}, ensure_ascii=False)}\n\n"
+                )
+                break
+            if idle_ticks >= 40:
+                yield ": heartbeat\n\n"
+                idle_ticks = 0
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(

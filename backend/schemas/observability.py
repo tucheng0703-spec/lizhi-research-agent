@@ -45,6 +45,16 @@ class RecentAgentRun(BaseModel):
     verified_citation_count: int
     duration_seconds: float | None
     stop_reason: str
+    prompt_id: str = ""
+    prompt_version: str = ""
+    model_name: str = ""
+    structured_output_valid: bool = False
+    claim_count: int = 0
+    uncited_claim_count: int = 0
+    repair_attempted: bool = False
+    fallback_reason: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     created_at: datetime
 
 

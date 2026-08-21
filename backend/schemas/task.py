@@ -30,6 +30,7 @@ class ResearchTaskStepStatus(str, Enum):
     COMPLETED = "completed"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     NEEDS_CLARIFICATION = "needs_clarification"
+    RECOVERABLE_ERROR = "recoverable_error"
     FAILED = "failed"
 
 

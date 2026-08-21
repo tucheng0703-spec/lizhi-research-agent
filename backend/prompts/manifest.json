@@ -1,0 +1,20 @@
+{
+  "prompt_id": "research_answer",
+  "version": "2.1.0",
+  "created_at": "2026-08-14",
+  "change_reason": "PRD FR-PROMPT-001 至 FR-PROMPT-006",
+  "evaluation_dataset": "research-agent-2.0-golden-v1",
+  "production_default": true,
+  "base": "base_research_policy_v1.md",
+  "schema": "research_answer_schema_v1.json",
+  "query_expansion": "query_expansion_v1.md",
+  "intents": {
+    "evidence_lookup": "literature_finding_v1.md",
+    "relation_analysis": "relation_analysis_v1.md",
+    "mechanism_analysis": "mechanism_analysis_v1.md",
+    "comparison": "comparison_v1.md",
+    "method_review": "method_review_v1.md",
+    "research_gap": "research_gap_v1.md",
+    "document_specific": "document_specific_v1.md"
+  }
+}

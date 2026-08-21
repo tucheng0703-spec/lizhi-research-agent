@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -53,13 +53,23 @@ from backend.repositories.feedback_repository import FeedbackRepository
 from backend.security.evaluation import EvaluationAccessMiddleware
 
 
+FRONTEND_VERSION = "2.2.0"
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
     resolved_settings.ensure_directories()
 
     repository = PermissionRepository(resolved_settings.database_path)
     document_repository = DocumentRepository(resolved_settings.database_path)
-    agent_repository = AgentRepository(resolved_settings.database_path)
+    agent_repository = AgentRepository(
+        resolved_settings.database_path,
+        max_connections=resolved_settings.sqlite_max_connections,
+        acquire_timeout_seconds=(
+            resolved_settings.sqlite_acquire_timeout_seconds
+        ),
+        busy_timeout_ms=resolved_settings.sqlite_busy_timeout_ms,
+    )
     agent_repository.recover_interrupted_runs()
     task_repository = TaskRepository(resolved_settings.database_path)
     feedback_repository = FeedbackRepository(resolved_settings.database_path)
@@ -85,6 +95,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_settings.openai_api_key,
         resolved_settings.openai_base_url,
         resolved_settings.openai_model,
+        timeout_seconds=resolved_settings.model_timeout_seconds,
+        max_retries=resolved_settings.model_max_retries,
     )
     research_agent = ResearchAgent(
         AgentDependencies(
@@ -93,6 +105,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model=model_provider,
             audit=audit,
             evaluation_mode=resolved_settings.evaluation_mode,
+            model_query_expansion_enabled=(
+                resolved_settings.model_query_expansion_enabled
+            ),
         )
     )
     browser_adapter = EgoLiteBrowserAdapter()
@@ -171,6 +186,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.observability_service = observability_service
     app.state.classification_repository = classification_repository
     app.state.classification_service = classification_service
+    app.state.frontend_version = FRONTEND_VERSION
+
+    @app.middleware("http")
+    async def frontend_cache_control(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path in {"/", "/admin"} or path.endswith(".html"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        elif path.startswith("/assets/"):
+            response.headers["Cache-Control"] = (
+                "no-cache, max-age=0, must-revalidate"
+            )
+        if path in {"/", "/admin"} or path.startswith("/assets/"):
+            response.headers["X-Research-Agent-Frontend-Version"] = (
+                FRONTEND_VERSION
+            )
+        return response
 
     app.include_router(health_router, prefix="/api")
     app.include_router(permissions_router, prefix="/api")

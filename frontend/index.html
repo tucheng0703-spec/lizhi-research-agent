@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="research-agent-frontend-version" content="2.2.0">
+  <link rel="icon" href="data:,">
   <meta name="description" content="砺知科研智能体：基于个人文献库的可引用科研对话。">
   <title>砺知科研智能体</title>
-  <link rel="stylesheet" href="/assets/user.css">
+  <link rel="stylesheet" href="/assets/user.css?v=2.2.0">
 </head>
 <body>
   <div class="user-shell">
@@ -114,6 +116,15 @@
               <li data-agent="literature_researcher" data-state="pending"><i></i><div><strong>文献研究智能体</strong><small>定位 · 召回 · 逐页深读</small></div></li>
               <li data-agent="research_analyst" data-state="pending"><i></i><div><strong>研究分析智能体</strong><small>综合 · 边界 · 引用安全门</small></div></li>
             </ol>
+            <section class="execution-trace-card" aria-labelledby="execution-trace-title">
+              <div class="execution-trace-heading">
+                <div><span class="eyebrow">可审计执行轨迹</span><strong id="execution-trace-title">本轮处理过程</strong></div>
+                <span id="execution-elapsed">0.0s</span>
+              </div>
+              <ol class="execution-trace" id="execution-trace" aria-live="polite">
+                <li data-state="running"><i></i><div><strong>等待意图识别</strong><small>提交问题后实时更新</small></div></li>
+              </ol>
+            </section>
             <dl class="run-facts">
               <div><dt>意图</dt><dd id="run-intent">—</dd></div>
               <div><dt>意图切换</dt><dd id="run-transition">—</dd></div>
@@ -293,6 +304,6 @@
     </form>
   </dialog>
   <div class="toast" id="toast" role="status"></div>
-  <script src="/assets/user.js" defer></script>
+  <script src="/assets/user.js?v=2.2.0" defer></script>
 </body>
 </html>

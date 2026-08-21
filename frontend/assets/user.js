@@ -36,6 +36,7 @@ function sessionStorageKey() {
 
 const labels = {
   completed: "已完成", failed: "运行失败", needs_clarification: "需要补充信息",
+  recoverable_error: "可恢复，等待重试", retrying_retrieval: "检索超时，正在重试",
   insufficient_evidence: "本地证据不足", received: "已接收问题",
   recognizing_intent: "正在识别意图", filling_slots: "正在补充词槽",
   detecting_intent_switch: "正在检测意图切换", selecting_workflow: "正在选择工作流",
@@ -45,7 +46,8 @@ const labels = {
   planning_retrieval: "正在规划检索", retrieving: "正在多轮召回",
   fusing_results: "正在融合结果", reviewing_evidence: "正在审查证据",
   synthesizing: "正在生成回答", validating_citations: "正在校验引用",
-  evidence_lookup: "证据查找", mechanism_analysis: "机制分析", comparison: "比较分析",
+  evidence_lookup: "证据查找", relation_analysis: "跨文献关系分析",
+  mechanism_analysis: "机制分析", comparison: "比较分析",
   method_review: "方法梳理", research_gap: "研究空白", document_specific: "指定文献",
   start: "新意图", continue: "延续", refine: "细化", switch: "已切换", ambiguous: "待确认",
   evidence_only: "仅本地证据", model: "模型生成",
@@ -229,18 +231,126 @@ function scrollMessages() {
 function answerHtml(answer = "") {
   return esc(answer)
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/〔(\d+)〕/g, '<span class="citation-ref">〔$1〕</span>');
+    .replace(/〔(\d+)〕/g, '<button type="button" class="citation-ref" data-marker="$1" aria-label="查看引用 $1 的原文证据">〔$1〕</button>');
+}
+
+const claimLabels = {
+  direct_evidence: "直接证据",
+  cross_document_inference: "跨文献推论",
+  conflict: "证据冲突",
+  research_suggestion: "研究建议",
+};
+
+function evidenceStateKey(run) {
+  return `lizhi-expanded-evidence:${run.session_id || run.id}`;
+}
+
+function savedEvidenceGroups(run) {
+  try { return new Set(JSON.parse(window.localStorage.getItem(evidenceStateKey(run)) || "[]")); }
+  catch { return new Set(); }
+}
+
+const referencesStateId = "__references__";
+
+function groupedLegacyDocuments(citations = []) {
+  const groups = new Map();
+  citations.forEach((item) => {
+    const canonicalId = String(item.doi || item.document_id || item.title || item.marker).toLowerCase();
+    if (!groups.has(canonicalId)) {
+      groups.set(canonicalId, {
+        canonical_document_id: `legacy:${canonicalId}`,
+        title: item.title || "题名未记录",
+        authors: item.authors || [],
+        year: item.year,
+        doi: item.doi,
+        evidence_items: [],
+      });
+    }
+    groups.get(canonicalId).evidence_items.push({
+      marker: item.marker,
+      page_number: item.page_number,
+      quote: item.quote,
+      verified: item.verified,
+      purpose: "direct_evidence",
+    });
+  });
+  return [...groups.values()];
+}
+
+function compactLegacyEvidenceLookupAnswer(run, documents) {
+  const answer = run.answer || "本次没有生成回答。";
+  if (run.intent !== "evidence_lookup" || !documents.length) return answer;
+  const bibliographyStart = answer.search(/(?:^|\n)\s*1[.、]\s*[《〈]/m);
+  if (bibliographyStart < 0) return answer;
+  const introduction = answer.slice(0, bibliographyStart).trim();
+  return introduction || "已找到相关文献，展开“文献引用”查看。";
+}
+
+function renderDocumentReferences(run, documents) {
+  if (!documents.length) return "";
+  const expanded = savedEvidenceGroups(run);
+  const referencesId = `${run.id}-references`;
+  const referencesExpanded = expanded.has(referencesStateId);
+  const evidenceCount = documents.reduce((total, document) => total + (document.evidence_items || []).length, 0);
+  const documentCards = documents.map((document, index) => {
+    const groupId = `${run.id}-document-${index}`;
+    const isExpanded = expanded.has(document.canonical_document_id);
+    const metadata = [
+      (document.authors || []).length ? `作者：${(document.authors || []).join("、")}` : "作者未记录",
+      document.year ? `年份：${document.year}` : "",
+      document.doi ? `DOI：${document.doi}` : "",
+    ].filter(Boolean).map(esc).join(" · ");
+    const evidence = (document.evidence_items || []).map((item) => `
+      <article class="evidence-item" id="${run.id}-evidence-${item.marker}" data-marker="${item.marker}" tabindex="-1">
+        <div><span>p. ${item.page_number}</span><span>${esc(claimLabels[item.purpose] || "原文证据")}</span><span>${item.verified ? "已验证" : "待验证"}</span></div>
+        <blockquote>${esc(item.quote)}</blockquote>
+      </article>`).join("");
+    return `<section class="document-evidence" data-document-id="${esc(document.canonical_document_id)}">
+      <button type="button" class="document-toggle" aria-expanded="${isExpanded}" aria-controls="${groupId}">
+        <strong>${esc(document.title)}</strong>
+        <span class="document-count"><span class="toggle-label">${isExpanded ? "收起" : "展开"}</span><i aria-hidden="true">⌄</i></span>
+      </button>
+      <div class="document-pages" id="${groupId}" ${isExpanded ? "" : "hidden"}>
+        <p class="document-metadata">${metadata}</p>
+        ${evidence || '<p class="empty">证据尚未加载，请稍后重试。</p>'}
+      </div>
+    </section>`;
+  }).join("");
+  return `<section class="reference-library">
+    <button type="button" class="reference-library-toggle" aria-expanded="${referencesExpanded}" aria-controls="${referencesId}">
+      <span><strong>文献引用</strong><small>${documents.length} 篇不同文献 · ${evidenceCount} 条引用证据</small></span>
+      <span class="reference-library-action"><span class="toggle-label">${referencesExpanded ? "收起" : "展开"}</span><i aria-hidden="true">⌄</i></span>
+    </button>
+    <div class="reference-library-content" id="${referencesId}" ${referencesExpanded ? "" : "hidden"}>${documentCards}</div>
+  </section>`;
+}
+
+function renderPresentation(run) {
+  const presentation = run.presentation || {};
+  const documents = Array.isArray(presentation.documents) ? presentation.documents : [];
+  if (!presentation.direct_answer && !documents.length) {
+    const legacyDocuments = groupedLegacyDocuments(run.citations || []);
+    const compactAnswer = compactLegacyEvidenceLookupAnswer(run, legacyDocuments);
+    return `<div class="answer-copy">${answerHtml(compactAnswer)}</div>${renderDocumentReferences(run, legacyDocuments)}`;
+  }
+  const claims = (presentation.claims || []).map((claim) => `
+    <li class="claim claim-${esc(claim.claim_type)}">
+      <span class="claim-label">${esc(claimLabels[claim.claim_type] || claim.claim_type)}</span>
+      <p>${esc(claim.text)} ${(claim.citation_markers || []).map((marker) => `<button type="button" class="citation-ref" data-marker="${marker}" aria-label="查看引用 ${marker} 的原文证据">〔${marker}〕</button>`).join("")}</p>
+    </li>`).join("");
+  const gaps = (presentation.evidence_gaps || []).length
+    ? `<section class="answer-gaps"><h3>证据缺口与下一步</h3><ul>${presentation.evidence_gaps.map((gap) => `<li>${esc(gap)}</li>`).join("")}</ul>${presentation.follow_up_suggestion ? `<p>${esc(presentation.follow_up_suggestion)}</p>` : ""}</section>` : "";
+  return `<div class="answer-structure">
+    <section class="question-understanding"><h3>问题理解</h3><p>${esc(presentation.question_summary || run.question)}</p></section>
+    <section class="direct-answer"><h3>直接回答</h3><div class="answer-copy">${answerHtml(presentation.direct_answer || run.answer)}</div></section>
+    ${claims ? `<section class="claim-analysis"><h3>综合分析</h3><ul>${claims}</ul></section>` : ""}
+    ${renderDocumentReferences(run, documents)}
+    ${gaps}
+  </div>`;
 }
 
 function renderRun(run, { restore = false } = {}) {
   $("#thinking")?.remove();
-  const citations = run.citations.length ? `
-    <div class="citations">${run.citations.map((item) => `
-      <article class="citation">
-        <strong>〔${item.marker}〕${esc(item.title)}</strong>
-        <span>p. ${item.page_number} · ${item.verified ? "已验证" : "待验证"}</span>
-        <blockquote>${esc(item.quote)}</blockquote>
-      </article>`).join("")}</div>` : "";
   const augment = run.steps.find((step) => step.step_type === "query_augmentation");
   const queryTrace = augment ? `
     <details>
@@ -248,12 +358,14 @@ function renderRun(run, { restore = false } = {}) {
       <p>${esc(augment.output.augmented_query || "未增强")}</p>
       <small>${esc(run.stop_reason || "正常完成")}</small>
     </details>` : "";
+  const recoveryAction = run.status === "recoverable_error"
+    ? `<button class="retry-run" type="button" data-run-id="${esc(run.id)}">重新执行本轮</button>`
+    : "";
   $("#messages").insertAdjacentHTML("beforeend", `
-    <article class="message assistant"><span class="avatar">砺</span><div>
+    <article class="message assistant" data-run-id="${esc(run.id)}" data-evidence-state-key="${esc(evidenceStateKey(run))}"><span class="avatar">砺</span><div>
       <small>砺知科研智能体</small>
       <div class="answer-meta"><span>${esc(labels[run.intent] || run.intent)}</span><span>${esc(labels[run.mode] || run.mode)}</span><span>${run.citations.filter((x) => x.verified).length} 条验证引用</span></div>
-      <div class="answer-copy">${answerHtml(run.answer || "本次没有生成回答。")}</div>
-      ${citations}${queryTrace}
+      ${renderPresentation(run)}${recoveryAction}${queryTrace}
     </div></article>
   `);
   activeRunId = run.id;
@@ -265,14 +377,168 @@ function renderRun(run, { restore = false } = {}) {
   if (!restore) loadSessions();
 }
 
+$("#messages").addEventListener("click", async (event) => {
+  const message = event.target.closest(".message.assistant");
+  if (!message) return;
+  const retryButton = event.target.closest(".retry-run");
+  if (retryButton) {
+    retryButton.disabled = true;
+    retryButton.textContent = "正在重试…";
+    addThinking();
+    try {
+      const run = await api(`/api/agent/runs/${retryButton.dataset.runId}/retry`, { method: "POST" });
+      activeRunId = run.id;
+      renderLive(run);
+      renderRun(await waitForRun(run.id));
+    } catch (error) {
+      $("#thinking")?.remove();
+      retryButton.disabled = false;
+      retryButton.textContent = "重新执行本轮";
+      toast(error.message);
+    }
+    return;
+  }
+  const updateExpandedState = (id, isExpanded) => {
+    let state;
+    try { state = new Set(JSON.parse(window.localStorage.getItem(message.dataset.evidenceStateKey) || "[]")); }
+    catch { state = new Set(); }
+    if (isExpanded) state.add(id); else state.delete(id);
+    window.localStorage.setItem(message.dataset.evidenceStateKey, JSON.stringify([...state]));
+  };
+  const setExpanded = (toggle, content, isExpanded) => {
+    toggle.setAttribute("aria-expanded", String(isExpanded));
+    content.hidden = !isExpanded;
+    const label = toggle.querySelector(".toggle-label");
+    if (label) label.textContent = isExpanded ? "收起" : "展开";
+  };
+  const referencesToggle = event.target.closest(".reference-library-toggle");
+  if (referencesToggle) {
+    const content = referencesToggle.closest(".reference-library").querySelector(".reference-library-content");
+    const isExpanded = referencesToggle.getAttribute("aria-expanded") !== "true";
+    setExpanded(referencesToggle, content, isExpanded);
+    updateExpandedState(referencesStateId, isExpanded);
+    return;
+  }
+  const toggle = event.target.closest(".document-toggle");
+  if (toggle) {
+    const card = toggle.closest(".document-evidence");
+    const pages = card.querySelector(".document-pages");
+    const isExpanded = toggle.getAttribute("aria-expanded") !== "true";
+    setExpanded(toggle, pages, isExpanded);
+    updateExpandedState(card.dataset.documentId, isExpanded);
+    return;
+  }
+  const reference = event.target.closest(".citation-ref");
+  if (!reference) return;
+  const evidence = message.querySelector(`.evidence-item[data-marker="${reference.dataset.marker}"]`);
+  if (!evidence) return;
+  const card = evidence.closest(".document-evidence");
+  const cardToggle = card.querySelector(".document-toggle");
+  const pages = card.querySelector(".document-pages");
+  const references = card.closest(".reference-library");
+  const targetReferencesToggle = references.querySelector(".reference-library-toggle");
+  const referencesContent = references.querySelector(".reference-library-content");
+  setExpanded(targetReferencesToggle, referencesContent, true);
+  setExpanded(cardToggle, pages, true);
+  updateExpandedState(referencesStateId, true);
+  updateExpandedState(card.dataset.documentId, true);
+  evidence.focus({ preventScroll: true });
+  evidence.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+});
+
+const executionStepLabels = {
+  memory_resolution: "读取会话 Memory",
+  pending_task_resume: "恢复待补充任务",
+  slot_clarification: "等待用户补充槽位",
+  team_routing: "安排智能体分工",
+  intent_and_slots: "识别意图与研究对象",
+  query_augmentation: "改写检索 Query",
+  workflow_plan: "生成本轮工作流",
+  evidence_scope_resolution: "确定文献分析范围",
+  document_location: "定位候选文献",
+  tool_call: "执行本地文献检索",
+  retrieval_recovery: "检索异常恢复",
+  document_deep_read: "逐页深读文献",
+  rrf_fusion: "融合与排序证据",
+  evidence_review: "审查证据覆盖",
+  specialist_agent_result: "汇总专业智能体结果",
+  model_request: "调用生成模型",
+  model_response: "接收模型结果",
+  synthesis: "组织研究回答",
+  citation_validation: "校验引用与原文",
+};
+
+function executionStepDetail(step) {
+  const input = step.input || {};
+  const output = step.output || {};
+  if (step.step_type === "intent_and_slots") {
+    const confidence = Number(output.confidence || 0);
+    return `${labels[output.intent] || output.intent || "待识别"} · 置信度 ${Math.round(confidence * 100)}%`;
+  }
+  if (step.step_type === "pending_task_resume") {
+    return `延续原任务 · 已补槽：${Object.keys(output.slots || {}).join("、") || "—"}`;
+  }
+  if (step.step_type === "slot_clarification") {
+    return `待补充：${(input.missing_slots || []).join("、") || "必要信息"}`;
+  }
+  if (step.step_type === "retrieval_recovery") {
+    return output.recovered
+      ? `已降级恢复 · ${output.strategy || "可用证据"}`
+      : `可重试：${output.error_type || "检索暂时不可用"}`;
+  }
+  if (step.step_type === "query_augmentation") {
+    return output.augmented_query || input.original_query || "未改写";
+  }
+  if (step.step_type === "workflow_plan") return `工作流：${labels[output.workflow] || output.workflow || "—"}`;
+  if (step.step_type === "evidence_scope_resolution") return `复用当前会话 ${input.memory_document_count || 0} 篇关键文献，跳过全库搜索`;
+  if (step.step_type === "document_location") return output.strategy === "reuse_session_documents" ? "使用会话内已确认文献" : `候选文献 ${output.candidate_count || 0} 篇`;
+  if (step.step_type === "tool_call") return `${input.query || "本地检索"} · 返回 ${output.result_count || 0} 条`;
+  if (step.step_type === "document_deep_read") return `读取 ${output.documents_read || 0} 篇 · ${output.pages_read || 0} 个证据页`;
+  if (step.step_type === "rrf_fusion") return `融合 ${input.calls || 0} 次检索 · 保留 ${output.selected_evidence || 0} 条证据`;
+  if (step.step_type === "evidence_review") return `${output.distinct_documents || 0} 篇独立文献 · ${output.sufficient ? "证据可用" : "证据不足"}`;
+  if (step.step_type === "model_request") return `${output.model_name || "未配置模型"} · 思考模式${output.thinking === "disabled" ? "关闭" : "由服务商决定"} · JSON 输出`;
+  if (step.step_type === "model_response") {
+    const seconds = Number(output.duration_ms || 0) / 1000;
+    return `${seconds.toFixed(1)}s · ${output.retried ? "已重试 1 次 · " : ""}输入 ${output.prompt_tokens || 0} · 输出 ${output.completion_tokens || 0} · 缓存命中 ${output.prompt_cache_hit_tokens || 0}`;
+  }
+  if (step.step_type === "synthesis") return output.model_fallback ? `模型降级：${output.model_fallback}` : `结构化回答 ${output.answer_characters || 0} 字符`;
+  if (step.step_type === "citation_validation") return output.valid ? "引用、页码与原文片段均通过" : `校验失败：${(output.errors || []).join("；")}`;
+  if (step.step_type === "team_routing") return `参与角色：${(output.roles || []).map((role) => labels[role] || role).join("、")}`;
+  return step.tool_name || step.status || "已记录";
+}
+
+function renderExecutionTrace(run) {
+  const trace = $("#execution-trace");
+  if (!trace) return;
+  const terminal = new Set(["completed", "failed", "needs_clarification", "insufficient_evidence", "recoverable_error"]);
+  const steps = run.steps || [];
+  const hasModelResponse = steps.some((step) => step.step_type === "model_response");
+  const rows = steps.map((step) => {
+    let state = step.status || "completed";
+    if (step.step_type === "model_request" && hasModelResponse) state = "completed";
+    return `<li data-state="${esc(state)}"><i></i><div><strong>${esc(executionStepLabels[step.step_type] || step.step_type)}</strong><small>${esc(executionStepDetail(step))}</small></div></li>`;
+  });
+  if (!terminal.has(run.status)) {
+    rows.push(`<li data-state="running"><i></i><div><strong>${esc(labels[run.status] || run.status)}</strong><small>后端仍在执行，状态会自动更新</small></div></li>`);
+  }
+  trace.innerHTML = rows.length
+    ? rows.join("")
+    : '<li data-state="running"><i></i><div><strong>等待意图识别</strong><small>后端正在接收问题</small></div></li>';
+  trace.scrollTop = trace.scrollHeight;
+  const start = new Date(run.created_at || Date.now()).getTime();
+  const end = run.completed_at ? new Date(run.completed_at).getTime() : Date.now();
+  $("#execution-elapsed").textContent = `${(Math.max(0, end - start) / 1000).toFixed(1)}s`;
+}
+
 function renderLive(run) {
-  const terminal = ["completed", "failed", "needs_clarification", "insufficient_evidence"];
+  const terminal = ["completed", "failed", "needs_clarification", "insufficient_evidence", "recoverable_error"];
   const activeAgent = {
     received: "research_coordinator", recognizing_intent: "research_coordinator",
     detecting_intent_switch: "research_coordinator", routing_team: "research_coordinator",
     resolving_memory: "research_coordinator", filling_slots: "research_coordinator",
     selecting_workflow: "research_coordinator", planning_retrieval: "research_coordinator",
     locating_documents: "literature_researcher", retrieving: "literature_researcher",
+    retrying_retrieval: "literature_researcher",
     fusing_results: "literature_researcher", deep_reading: "literature_researcher",
     reviewing_evidence: "literature_researcher", analyzing: "research_analyst",
     synthesizing: "research_analyst", validating_citations: "research_analyst",
@@ -289,13 +555,14 @@ function renderLive(run) {
     (route?.output?.roles || []).map((role) => roleAliases[role] || role)
   )];
   $("#run-status").textContent = labels[run.status] || run.status;
-  $("#run-summary").textContent = run.stop_reason ? `停止原因：${run.stop_reason}` : `工作流：${run.plan.workflow}`;
+  $("#run-summary").textContent = run.stop_reason ? `停止原因：${run.stop_reason}` : `工作流：${run.plan?.workflow || "正在规划"}`;
   $("#run-intent").textContent = labels[run.intent] || run.intent;
   $("#run-transition").textContent = labels[run.intent_transition] || run.intent_transition;
   $("#run-mode").textContent = labels[run.mode] || run.mode;
-  $("#run-citations").textContent = run.citations.filter((item) => item.verified).length;
+  $("#run-citations").textContent = run.verified_citation_count ?? (run.citations || []).filter((item) => item.verified).length;
   $("#live-state").textContent = terminal.includes(run.status) ? "已同步" : "执行中";
   $("#live-state").classList.toggle("running", !terminal.includes(run.status));
+  renderExecutionTrace(run);
   $$("#timeline li").forEach((item) => {
     const agent = item.dataset.agent;
     let state = "pending";
@@ -470,7 +737,7 @@ $("#delete-sessions").addEventListener("click", async () => {
 async function pollActiveRun() {
   try {
     if (activeRunId) {
-      renderLive(await api(`/api/agent/runs/${activeRunId}`));
+      renderLive(await api(`/api/agent/runs/${activeRunId}/progress`));
       return;
     }
     const query = $("#messages .message.user:last-child p")?.textContent;
@@ -486,16 +753,72 @@ async function pollActiveRun() {
   }
 }
 
-async function waitForRun(runId, maxWaitMs = 300000) {
-  const terminal = new Set(["completed", "failed", "needs_clarification", "insufficient_evidence"]);
+async function waitForRunByPolling(runId, maxWaitMs = 300000) {
+  const terminal = new Set(["completed", "failed", "needs_clarification", "insufficient_evidence", "recoverable_error"]);
   const startedAt = Date.now();
   while (Date.now() - startedAt < maxWaitMs) {
-    const run = await api(`/api/agent/runs/${runId}`);
-    renderLive(run);
-    if (terminal.has(run.status)) return run;
+    const progress = await api(`/api/agent/runs/${runId}/progress`);
+    renderLive(progress);
+    if (terminal.has(progress.status)) {
+      return api(`/api/agent/runs/${runId}`);
+    }
     await new Promise((resolve) => window.setTimeout(resolve, 800));
   }
   throw new Error("智能体仍在后台执行，请稍后从历史对话重新打开结果。");
+}
+
+function waitForRun(runId, maxWaitMs = 300000) {
+  if (!("EventSource" in window)) return waitForRunByPolling(runId, maxWaitMs);
+  return new Promise((resolve, reject) => {
+    const source = new EventSource(`/api/agent/runs/${runId}/events`);
+    let settled = false;
+    let refreshing = false;
+    let timeoutId = null;
+    const finish = async () => {
+      if (settled) return;
+      settled = true;
+      source.close();
+      window.clearTimeout(timeoutId);
+      try {
+        resolve(await api(`/api/agent/runs/${runId}`));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    const refresh = async () => {
+      if (settled || refreshing) return;
+      refreshing = true;
+      try {
+        const progress = await api(`/api/agent/runs/${runId}/progress`);
+        renderLive(progress);
+        if (["completed", "failed", "needs_clarification", "insufficient_evidence", "recoverable_error"].includes(progress.status)) {
+          await finish();
+        }
+      } catch {
+        // EventSource reconnect or polling fallback handles transient reads.
+      } finally {
+        refreshing = false;
+      }
+    };
+    ["run_created", "run_status", "step", "pending_task"].forEach((name) => {
+      source.addEventListener(name, refresh);
+    });
+    source.addEventListener("stream_end", finish);
+    source.onerror = () => {
+      if (settled) return;
+      settled = true;
+      source.close();
+      window.clearTimeout(timeoutId);
+      waitForRunByPolling(runId, maxWaitMs).then(resolve, reject);
+    };
+    timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      source.close();
+      reject(new Error("智能体仍在后台执行，请稍后从历史对话重新打开结果。"));
+    }, maxWaitMs);
+    refresh();
+  });
 }
 
 function startPolling() {

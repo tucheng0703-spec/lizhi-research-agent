@@ -1,0 +1,16 @@
+{
+  "direct_answer": "简洁直接回答，证据不足时明确说明",
+  "claims": [
+    {
+      "claim_id": "c1",
+      "text": "一个可独立核验的主张",
+      "claim_type": "direct_evidence|cross_document_inference|conflict|research_suggestion",
+      "citation_markers": [1],
+      "confidence": "high|medium|low",
+      "boundary_conditions": []
+    }
+  ],
+  "conflicts": [],
+  "evidence_gaps": [],
+  "follow_up_suggestion": ""
+}

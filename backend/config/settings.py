@@ -38,6 +38,12 @@ class Settings:
     evaluation_profile: str = "hosted_lan"
     evaluation_access_code: str = ""
     evaluation_max_runs_per_participant: int = 20
+    model_query_expansion_enabled: bool = False
+    sqlite_max_connections: int = 3
+    sqlite_acquire_timeout_seconds: float = 5.0
+    sqlite_busy_timeout_ms: int = 5000
+    model_timeout_seconds: float = 60.0
+    model_max_retries: int = 1
 
     @classmethod
     def from_env(cls, project_root: Path | None = None) -> "Settings":
@@ -101,6 +107,25 @@ class Settings:
             ).strip(),
             evaluation_max_runs_per_participant=int(
                 os.getenv("EVALUATION_MAX_RUNS_PER_PARTICIPANT", "20")
+            ),
+            model_query_expansion_enabled=_env_bool(
+                "MODEL_QUERY_EXPANSION_ENABLED"
+            ),
+            sqlite_max_connections=max(
+                1, int(os.getenv("APP_SQLITE_MAX_CONNECTIONS", "3"))
+            ),
+            sqlite_acquire_timeout_seconds=max(
+                0.1,
+                float(os.getenv("APP_SQLITE_ACQUIRE_TIMEOUT_SECONDS", "5")),
+            ),
+            sqlite_busy_timeout_ms=max(
+                100, int(os.getenv("APP_SQLITE_BUSY_TIMEOUT_MS", "5000"))
+            ),
+            model_timeout_seconds=max(
+                5.0, float(os.getenv("MODEL_TIMEOUT_SECONDS", "60"))
+            ),
+            model_max_retries=min(
+                1, max(0, int(os.getenv("MODEL_MAX_RETRIES", "1")))
             ),
         )
 

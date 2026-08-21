@@ -85,6 +85,15 @@ class ResearchTaskAgent:
                     completed=True,
                 )
                 return self._require_task(task_id)
+            elif step_status == ResearchTaskStepStatus.RECOVERABLE_ERROR:
+                self.repository.update_task(
+                    task_id,
+                    ResearchTaskStatus.PARTIAL,
+                    artifact_markdown=self._artifact(task_id),
+                    stop_reason="child_run_recoverable_error",
+                    completed=True,
+                )
+                return self._require_task(task_id)
             else:
                 self.repository.update_task(
                     task_id,
@@ -176,6 +185,8 @@ class ResearchTaskAgent:
                 ResearchTaskStepStatus.INSUFFICIENT_EVIDENCE,
             AgentRunStatus.NEEDS_CLARIFICATION:
                 ResearchTaskStepStatus.NEEDS_CLARIFICATION,
+            AgentRunStatus.RECOVERABLE_ERROR:
+                ResearchTaskStepStatus.RECOVERABLE_ERROR,
         }.get(status, ResearchTaskStepStatus.FAILED)
 
     def _artifact(self, task_id: str) -> str:

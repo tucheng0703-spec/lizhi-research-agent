@@ -11,6 +11,7 @@ from backend.agents.library_manager import PersonalLibraryManager
 from backend.agents.intent import IntentRecognizer
 from backend.agents.model_provider import ModelResponseError
 from backend.agents.research_agent import ResearchAgent
+from backend.agents.tools import ToolInvocationError
 from backend.agents.workflows import WorkflowRouter
 from backend.agents.workflows import MultiRoundRetriever, RetrievalRound
 from backend.schemas.agent import EvidenceItem
@@ -504,6 +505,90 @@ def test_user_can_restore_history_memory_and_team_trace(
     )
 
 
+def test_relation_analysis_reuses_session_documents_and_exposes_progress(
+    client, tmp_path: Path, monkeypatch
+):
+    seed_evidence(client, tmp_path)
+    space_id = client.get("/api/spaces").json()[0]["id"]
+    first = client.post(
+        "/api/agent/runs",
+        json={
+            "question": "在线同伴如何帮助慢性病患者克服健康恐惧？",
+            "space_id": space_id,
+        },
+    ).json()
+    assert first["citations"]
+
+    provider_type = type(client.app.state.model_provider)
+    monkeypatch.setattr(provider_type, "configured", property(lambda self: True))
+    monkeypatch.setattr(
+        client.app.state.model_provider,
+        "model",
+        "deepseek-v4-flash",
+    )
+    monkeypatch.setattr(
+        provider_type,
+        "generate_json",
+        lambda *args, **kwargs: {
+            "direct_answer": "这些文献从互补角度解释同一研究问题。",
+            "claims": [
+                {
+                    "claim_id": "c1",
+                    "text": "现有文献形成了可核验的互补关系。",
+                    "claim_type": "cross_document_inference",
+                    "citation_markers": [1],
+                    "confidence": "medium",
+                    "boundary_conditions": [],
+                }
+            ],
+            "conflicts": [],
+            "evidence_gaps": [],
+            "follow_up_suggestion": "",
+        },
+    )
+    follow_up = client.post(
+        "/api/agent/runs",
+        json={
+            "question": "帮我分析一下这几篇论文之间的关联",
+            "session_id": first["session_id"],
+            "space_id": space_id,
+        },
+    ).json()
+
+    assert follow_up["intent"] == "relation_analysis"
+    scope = next(
+        step
+        for step in follow_up["steps"]
+        if step["step_type"] == "evidence_scope_resolution"
+    )
+    assert scope["output"]["full_library_search_skipped"] is True
+    assert not any(
+        step["tool_name"] == "search_local_literature"
+        for step in follow_up["steps"]
+    )
+    request_step = next(
+        step
+        for step in follow_up["steps"]
+        if step["step_type"] == "model_request"
+    )
+    assert request_step["output"]["model_name"]
+    assert request_step["output"]["thinking"] == "disabled"
+    analysis_input = request_step["input"]["analysis_request"]
+    assert analysis_input["intent"] == "relation_analysis"
+    assert analysis_input["memory_topic"]
+    assert analysis_input["document_scope"]["full_library_search_skipped"] is True
+    assert analysis_input["evidence_package_id"]
+
+    progress = client.get(
+        f"/api/agent/runs/{follow_up['id']}/progress"
+    )
+    assert progress.status_code == 200
+    progress_body = progress.json()
+    assert progress_body["intent"] == "relation_analysis"
+    assert "answer" not in progress_body
+    assert progress_body["steps"]
+
+
 def test_metadata_question_uses_structured_authors_without_model(
     client, tmp_path: Path
 ):
@@ -650,3 +735,74 @@ def test_async_user_run_exposes_progress_without_blocking(
         step["step_type"] == "team_routing"
         for step in run["steps"]
     )
+
+
+def test_pending_task_resumes_original_intent_and_fills_slots(
+    client, tmp_path: Path
+):
+    seed_evidence(client, tmp_path)
+    first = client.post(
+        "/api/agent/runs",
+        json={"question": "请比较这两种方法"},
+    ).json()
+
+    resumed = client.post(
+        "/api/agent/runs",
+        json={
+            "question": "情绪支持和信息支持",
+            "session_id": first["session_id"],
+        },
+    ).json()
+
+    assert resumed["intent"] == "comparison"
+    assert resumed["missing_slots"] == []
+    assert resumed["slots"]["comparison_a"] == "情绪支持"
+    assert resumed["slots"]["comparison_b"] == "信息支持"
+    assert any(
+        step["step_type"] == "pending_task_resume"
+        for step in resumed["steps"]
+    )
+    assert (
+        client.app.state.agent_repository.get_active_pending_task(
+            first["session_id"]
+        )
+        is None
+    )
+
+
+def test_retrieval_failure_is_recoverable_and_persisted_as_events(
+    client, monkeypatch
+):
+    tools = client.app.state.research_tools
+
+    def unavailable(*args, **kwargs):
+        raise ToolInvocationError(
+            "sqlite busy",
+            retryable=True,
+            attempts=2,
+            timed_out=True,
+        )
+
+    monkeypatch.setattr(tools, "locate_relevant_documents", unavailable)
+    monkeypatch.setattr(tools, "search_local_literature", unavailable)
+    monkeypatch.setattr(tools, "deep_read_documents", unavailable)
+
+    run = client.post(
+        "/api/agent/runs",
+        json={"question": "在线同伴如何帮助慢性病患者？"},
+    ).json()
+
+    assert run["status"] == "recoverable_error"
+    assert run["stop_reason"] == "retrieval_temporarily_unavailable"
+    assert any(
+        step["step_type"] == "retrieval_recovery"
+        for step in run["steps"]
+    )
+    events = client.app.state.agent_repository.list_events(run["id"])
+    assert any(event.event_type == "step" for event in events)
+    assert events[-1].status == "recoverable_error"
+
+    stream = client.get(f"/api/agent/runs/{run['id']}/events")
+    assert stream.status_code == 200
+    assert "event: step" in stream.text
+    assert "event: stream_end" in stream.text
